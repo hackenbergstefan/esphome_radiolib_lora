@@ -1,4 +1,5 @@
 #include "radiolib_lora.h"
+#include "esp32-hal-gpio.h"
 #include "esphome/core/log.h"
 
 namespace esphome {
@@ -29,12 +30,36 @@ RadioLibLora::~RadioLibLora() {
 }
 
 void RadioLibLora::setup() {
+  pinMode(busy_pin_, OUTPUT);
   module_ = new Module(cs_pin_, dio1_pin_, rst_pin_, busy_pin_);
   radio_ = new SX1262(module_);
+  int state = radio_->setTCXO(1.8, 5000);
+  if (state != RADIOLIB_ERR_NONE) {
+    ESP_LOGE(TAG, "Radio init failed, code %d", state);
+    mark_failed();
+    return;
+  }
+
+  state = radio_->setDio2AsRfSwitch(true);
+  if (state != RADIOLIB_ERR_NONE) {
+    ESP_LOGE(TAG, "Radio init failed, code %d", state);
+    mark_failed();
+    return;
+  }
 
   ConfigLoRa_t config;
   config.frequency = 868;
-  int state = radio_->begin(config);
+  // config.power = 22;
+  config.spreadingFactor = 12;
+  config.codingRate = 8;
+  state = radio_->begin(config);
+  if (state != RADIOLIB_ERR_NONE) {
+    ESP_LOGE(TAG, "Radio init failed, code %d", state);
+    mark_failed();
+    return;
+  }
+
+  state = radio_->setOutputPower(22);
   if (state != RADIOLIB_ERR_NONE) {
     ESP_LOGE(TAG, "Radio init failed, code %d", state);
     mark_failed();
@@ -44,12 +69,16 @@ void RadioLibLora::setup() {
   if (mode_ == RadioMode::RECEIVER) {
     radio_->setPacketReceivedAction(setFlag);
     radio_->startReceive();
+  } else {
+    radio_->sleep();
   }
   ESP_LOGI(TAG, "Radio initialized");
 }
 
 void RadioLibLora::send_packet(const std::string &msg) {
   ESP_LOGI("radiolib", "Sending: %s", msg.c_str());
+  radio_->standby(RADIOLIB_SX126X_STANDBY_RC, true);
+  delay_microseconds_safe(100000); // 100ms
 
   int state = radio_->transmit(msg.c_str());
 
@@ -58,6 +87,8 @@ void RadioLibLora::send_packet(const std::string &msg) {
   } else {
     ESP_LOGE("radiolib", "TX failed: %d", state);
   }
+  delay_microseconds_safe(100000); // 100ms
+  radio_->sleep();
 }
 
 void RadioLibLora::loop() {
